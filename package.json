@@ -1,0 +1,28 @@
+{
+  "name": "rover-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "broker": "node scripts/broker.mjs",
+    "broker:lan": "node scripts/broker.mjs --lan",
+    "simulator": "node scripts/simulator.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "lab": "node scripts/lab.mjs",
+    "lab:lan": "node scripts/lab.mjs --lan"
+  },
+  "dependencies": {
+    "mqtt": "^5.10.4"
+  },
+  "devDependencies": {
+    "aedes": "^0.51.3",
+    "vite": "^7.0.0",
+    "ws": "^8.18.0"
+  }
+}

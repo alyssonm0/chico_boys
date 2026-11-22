@@ -1,0 +1,12 @@
+node_modules
+.git
+.env
+.env.*
+firmware
+scripts
+tests
+docs
+dev.sh
+README.md
+test-results
+*.log
