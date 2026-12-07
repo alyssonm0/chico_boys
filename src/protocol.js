@@ -5,6 +5,37 @@ export const COMMAND_TTL = 400;
 export const CONTROL_INTERVAL_MS = 150;
 export const TOPIC_SUFFIXES = ['status', 'telemetry', 'ack', 'diagnostics/pong'];
 
+const CLOCK_SAMPLE_WINDOW_MS = 10_000;
+const MIN_DEVICE_CLOCK_MS = 1704067200000;
+
+export class DeviceClock {
+  #samples = [];
+  #lastSentAt = 0;
+
+  reset() {
+    this.#samples = [];
+    this.#lastSentAt = 0;
+  }
+
+  observe(clockUnixMs, receivedAt) {
+    if (!Number.isSafeInteger(clockUnixMs) || clockUnixMs < MIN_DEVICE_CLOCK_MS) {
+      this.reset();
+      return;
+    }
+    this.#samples = this.#samples.filter(sample => receivedAt - sample.receivedAt < CLOCK_SAMPLE_WINDOW_MS);
+    this.#samples.push({ receivedAt, offset: clockUnixMs - receivedAt });
+  }
+
+  sentAt(now, wallTime = Date.now()) {
+    if (!this.#samples.length) return wallTime;
+    // O maior offset corresponde ao status com menor atraso de entrega.
+    // Avance com o relógio monotônico do navegador entre os status da ESP.
+    const offset = Math.max(...this.#samples.map(sample => sample.offset));
+    this.#lastSentAt = Math.max(this.#lastSentAt, Math.round(now + offset));
+    return this.#lastSentAt;
+  }
+}
+
 export function validateConfig({ url, prefix }, secure = false) {
   let parsed;
   try { parsed = new URL(url); } catch { throw new Error('Informe uma URL WebSocket válida.'); }

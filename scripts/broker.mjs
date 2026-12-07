@@ -15,7 +15,7 @@ export async function startBroker({ host = '127.0.0.1', tcpPort = 1883, wsPort =
     callback(null);
   };
   broker.authorizeSubscribe = (_client, subscription, callback) => callback(null, subscription.topic.startsWith('roverlab/') ? subscription : null);
-  const tcp = net.createServer(broker.handle);
+  const tcp = net.createServer({ noDelay: true }, broker.handle);
   const server = http.createServer((req, res) => {
     if (req.url !== '/health') { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, service: 'roverlab-dev-broker' }));

@@ -9,9 +9,21 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <esp_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 
 // Estado compartilhado com vehicle_integration.cpp (ponte MAVLink).
 rover::VehicleBridge vehicle;
+rover::TransportActivity transportActivity;
+SemaphoreHandle_t bridgeMutex = nullptr;
+class BridgeLock {
+ public:
+  BridgeLock() { xSemaphoreTake(bridgeMutex, portMAX_DELAY); }
+  ~BridgeLock() { xSemaphoreGive(bridgeMutex); }
+  BridgeLock(const BridgeLock&) = delete;
+  BridgeLock& operator=(const BridgeLock&) = delete;
+};
 // Indicador acompanha o pedido de armar, sem substituir o estado real da PX4.
 constexpr uint8_t LED_PIN = 23;
 bool ledOn = false;
@@ -20,6 +32,39 @@ bool ledOn = false;
 void setLed(bool on) {
   ledOn = on;
   digitalWrite(LED_PIN, on ? HIGH : LOW);
+}
+
+// As operações de rede nunca ficam sob o mutex. Uma espera em Wi-Fi/TLS
+// não impede a UART de renovar a entrada manual nem de cumprir os prazos.
+void resetBridgeLocked(const char* reason) {
+  const bool hadIntent = vehicle.commands.armRequested;
+  transportActivity.clear();
+  vehicle.reset();
+  if (hadIntent) Serial.printf("CONTROL_RESET reason=%s\n", reason);
+}
+
+void reportTransport(bool online, const char* reason = "connection_lost") {
+  BridgeLock lock;
+  const uint32_t now = millis();
+  if (transportActivity.online && !transportActivity.ready(now))
+    resetBridgeLocked("network_stalled");
+  if (online) transportActivity.feed(now);
+  else resetBridgeLocked(reason);
+}
+
+void runVehicleTask(void*) {
+  for (;;) {
+    {
+      BridgeLock lock;
+      const uint32_t now = millis();
+      if (transportActivity.online && !transportActivity.ready(now))
+        resetBridgeLocked("network_stalled");
+      vehicle.tick(now, transportActivity.ready(now));
+      loopVehicleIntegration();
+      if (ledOn != vehicle.commands.armRequested) setLed(vehicle.commands.armRequested);
+    }
+    vTaskDelay(1);
+  }
 }
 WiFiClient network;
 WiFiClientSecure secureNetwork;
@@ -66,8 +111,10 @@ void beginWifi();
 bool clockReady() { return time(nullptr) >= 1704067200; }
 
 void configureMqtt() {
+  reportTransport(false, "configuration_changed");
   mqtt.disconnect(); network.stop(); secureNetwork.stop();
-  vehicle.reset(); setLed(false);
+  // No broker de bancada, evite que o modem adie a recepção até o próximo DTIM.
+  WiFi.setSleep(brokerTls);
   if (brokerTls) {
     secureNetwork.setCACert(EMQX_ROOT_CA);
     secureNetwork.setHandshakeTimeout(8);
@@ -102,6 +149,7 @@ void publish(const char *suffix, JsonDocument &doc) {
   mqtt.publish((topicPrefix + "/" + suffix).c_str(), payload.c_str(), false);
 }
 
+// Chamado sob BridgeLock.
 bool px4Fresh() {
   const auto& px4 = vehicle.telemetry.px4;
   return rover::recent(millis(), px4.updatedMs, px4.valid);
@@ -110,37 +158,53 @@ bool px4Fresh() {
 void heartbeat() {
   JsonDocument doc;
   doc["v"] = 1; doc["online"] = true; doc["simulated"] = false;
-  doc["armed"] = nullptr;
-  if (px4Fresh()) doc["armed"] = vehicle.telemetry.px4.armed;
-  doc["px4_required"] = vehicle.telemetry.px4.valid;
-  doc["px4_connected"] = px4Fresh(); doc["firmware"] = "roverlab-bridge-0.4";
+  doc["firmware"] = "roverlab-bridge-0.8";
   doc["mqtt_tls"] = brokerTls; doc["control_mode"] = "bridge";
-  doc["arm_requested"] = vehicle.commands.armRequested;
-  doc["operator_session"] = vehicle.commands.sessionId;
-  doc["last_command_id"] = vehicle.lastCommandId;
-  doc["last_control_id"] = vehicle.commands.lastControlId;
-  doc["control_valid"] = vehicle.commands.controlValid;
-  doc["received_throttle"] = vehicle.commands.throttle;
-  doc["received_steering"] = vehicle.commands.steering;
-  JsonArray capabilities = doc["capabilities"].to<JsonArray>();
-  capabilities.add("diagnostics");
-  if (clockReady() && !setupPending) { capabilities.add("arm"); capabilities.add("manual_control"); }
+  {
+    BridgeLock lock;
+    doc["armed"] = nullptr;
+    if (px4Fresh()) doc["armed"] = vehicle.telemetry.px4.armed;
+    doc["px4_required"] = true;
+    doc["px4_connected"] = px4Fresh();
+    doc["arm_requested"] = vehicle.commands.armRequested;
+    doc["operator_session"] = vehicle.commands.sessionId;
+    doc["last_command_id"] = vehicle.lastCommandId;
+    doc["last_control_id"] = vehicle.commands.lastControlId;
+    doc["control_valid"] = vehicle.commands.controlValid;
+    doc["received_throttle"] = vehicle.commands.throttle;
+    doc["received_steering"] = vehicle.commands.steering;
+    JsonArray capabilities = doc["capabilities"].to<JsonArray>();
+    capabilities.add("diagnostics");
+    if (clockReady() && !setupPending && transportActivity.ready(millis())) {
+      // 'arm' representa suporte ao par armar/desarmar. Permite desarmar
+      // explicitamente se a ESP caiu e a FCU continuou armada.
+      if (vehicleDisarmError() == nullptr) capabilities.add("arm");
+      if (vehicleControlReady()) capabilities.add("manual_control");
+    }
+  }
   if (clockReady()) { timeval tv; gettimeofday(&tv, nullptr); doc["clock_unix_ms"] = static_cast<int64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000; }
   publish("status", doc);
 }
 
-// PONTO 3: a integração preenche vehicle.telemetry; esta função envia ao site.
 // Nunca enviar valores antigos como novos. Cada grupo expira independentemente.
 void publishTelemetry() {
   JsonDocument doc;
   doc["v"] = 1; doc["simulated"] = false;
   doc["wifi_rssi"] = WiFi.RSSI(); doc["uptime_s"] = millis() / 1000;
   doc["free_heap"] = ESP.getFreeHeap();
-  const auto& t = vehicle.telemetry;
+  rover::Telemetry t;
+  {
+    BridgeLock lock;
+    t = vehicle.telemetry;
+  }
   auto number = [&](const char* key, double value) { if (std::isfinite(value)) doc[key] = value; };
   if (rover::recent(millis(), t.imu.updatedMs, t.imu.valid)) {
     number("roll", t.imu.roll); number("pitch", t.imu.pitch); number("yaw", t.imu.yaw);
+  }
+  if (rover::recent(millis(), t.imu.acceleration.updatedMs, t.imu.acceleration.valid)) {
     number("ax", t.imu.ax); number("ay", t.imu.ay); number("az", t.imu.az);
+  }
+  if (rover::recent(millis(), t.imu.angularVelocity.updatedMs, t.imu.angularVelocity.valid)) {
     number("gx", t.imu.gx); number("gy", t.imu.gy); number("gz", t.imu.gz);
   }
   if (rover::recent(millis(), t.gps.updatedMs, t.gps.valid)) {
@@ -178,6 +242,7 @@ void onMessage(char *topic, byte *payload, unsigned int length) {
   }
   std::string session = incoming["session_id"].as<std::string>();
   if (session.empty() || session.size() > 64) { reject("Sessao invalida."); return; }
+  const uint32_t receivedAt = millis();
   timeval tv; gettimeofday(&tv, nullptr);
   int64_t nowMs = static_cast<int64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
   int64_t sent = incoming["sent_at"].as<int64_t>();
@@ -191,13 +256,20 @@ void onMessage(char *topic, byte *payload, unsigned int length) {
     reject("Comando expirado ou horario invalido. Confira o relogio do navegador."); return;
   }
   uint32_t seq = incoming["seq"].as<uint32_t>();
+  const auto lifetime = static_cast<uint32_t>(ttl - (nowMs > sent ? nowMs - sent : 0));
   const char* error = nullptr;
   if (suffix == "command") {
     if (incoming["type"] != "arm" && incoming["type"] != "disarm") { reject("Comando desconhecido."); return; }
-    // A variável armRequested muda aqui. O hook MAVLink consome o pedido no loop.
-    error = vehicle.requestArm(incoming["type"] == "arm", session, seq, id.c_str());
+    const bool arm = incoming["type"] == "arm";
+    {
+      BridgeLock lock;
+      if (!transportActivity.ready(millis())) error = "Conexao MQTT sem progresso recente.";
+      else if (uint32_t(millis() - receivedAt) >= lifetime) error = "Comando expirado.";
+      else error = arm ? vehicleArmError() : vehicleDisarmError();
+      // O hook MAVLink consome o pedido na tarefa de UART.
+      if (!error) error = vehicle.requestArm(arm, session, seq, id.c_str(), receivedAt, lifetime);
+    }
     if (error) { reject(error); return; }
-    setLed(vehicle.commands.armRequested);
     answer["result"] = "accepted"; answer["stage"] = "esp_received";
     publish("ack", answer); heartbeat();
     Serial.printf("COMMAND_RECEIVED type=%s id=%s\n", incoming["type"].as<const char*>(), id.c_str());
@@ -205,12 +277,16 @@ void onMessage(char *topic, byte *payload, unsigned int length) {
     if (incoming["type"] != "manual_control" || !incoming["throttle"].is<float>() || !incoming["steering"].is<float>()) {
       reject("Joystick invalido."); return;
     }
-    if (vehicle.telemetry.px4.valid && (!px4Fresh() || !vehicle.telemetry.px4.armed)) {
-      vehicle.stopControl(); reject("PX4 sem confirmacao de conectado e armado."); return;
+    const float throttle = incoming["throttle"].as<float>();
+    const float steering = incoming["steering"].as<float>();
+    {
+      BridgeLock lock;
+      if (!transportActivity.ready(millis()) || !vehicleControlReady())
+        error = "Joystick exige sessao de armamento confirmada pelo PX4.";
+      else if (uint32_t(millis() - receivedAt) >= lifetime) error = "Comando expirado.";
+      // Desconta todo o tempo de trânsito: o pacote não ganha mais 400 ms.
+      else error = vehicle.receiveControl(throttle, steering, session, seq, id.c_str(), receivedAt, lifetime);
     }
-    // Desconta o tempo de trânsito: pacote atrasado não ganha mais 400 ms.
-    uint32_t lifetime = static_cast<uint32_t>(ttl - (nowMs > sent ? nowMs - sent : 0));
-    error = vehicle.receiveControl(incoming["throttle"].as<float>(), incoming["steering"].as<float>(), session, seq, id.c_str(), millis(), lifetime);
     if (error) reject(error);
     // Sem ACK para cada joystick: /status devolve last_control_id e os eixos recebidos.
   }
@@ -228,7 +304,7 @@ void startPortal() {
     Serial.printf("SETUP_SSID=%s\nSETUP_PASSWORD=%s\nSETUP_URL=http://192.168.4.1\n", apName, apPassword);
     return;
   }
-  setupPending = true; vehicle.reset(); setLed(false);
+  setupPending = true; reportTransport(false, "configuration_portal");
   snprintf(apName, sizeof(apName), "RoverLab-%04X", static_cast<unsigned int>(ESP.getEfuseMac() & 0xffff));
   snprintf(apPassword, sizeof(apPassword), "RL%08lX", static_cast<unsigned long>(esp_random()));
   WiFi.mode(WIFI_AP_STA);
@@ -267,7 +343,12 @@ void startPortal() {
 void setup() {
   pinMode(LED_PIN, OUTPUT); setLed(false);
   Serial.begin(115200); delay(200);
-  Serial.println("\nROVERLAB_BRIDGE_READY firmware=0.4");
+  Serial.println("\nROVERLAB_BRIDGE_READY firmware=0.8");
+  bridgeMutex = xSemaphoreCreateMutex();
+  if (!bridgeMutex) {
+    Serial.println("PX4_TASK_FAILED reason=no_mutex");
+    for (;;) delay(1000);
+  }
   preferences.begin("roverlab", true);
   ssid = preferences.getString("ssid", ""); wifiPassword = preferences.getString("wifi_pass", "");
   brokerHost = preferences.getString("host", ""); brokerPort = preferences.getUShort("port", 1883); brokerTls = preferences.getBool("tls", false);
@@ -277,16 +358,17 @@ void setup() {
   WiFi.setHostname("roverlab-esp32"); WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true);
   mqtt.setBufferSize(2048); mqtt.setKeepAlive(10); mqtt.setSocketTimeout(2); mqtt.setCallback(onMessage);
   configureMqtt(); setupVehicleIntegration();
+  if (xTaskCreatePinnedToCore(runVehicleTask, "px4-uart", 6144, nullptr, 3, nullptr,
+                              xPortGetCoreID()) != pdPASS) {
+    Serial.println("PX4_TASK_FAILED reason=no_task");
+    for (;;) delay(1000);
+  }
   if (ssid.isEmpty() || brokerHost.isEmpty()) startPortal(); else beginWifi();
   Serial.println("Digite SETUP seguido de Enter para abrir a configuracao Wi-Fi.");
 }
 
 void loop() {
-  // Watchdog e integração rodam ANTES de tentativas de rede potencialmente lentas.
-  vehicle.tick(millis(), WiFi.status() == WL_CONNECTED && mqtt.connected() && !setupPending);
-  if (vehicle.telemetry.px4.valid && (!px4Fresh() || !vehicle.telemetry.px4.armed)) vehicle.stopControl();
-  setLed(vehicle.commands.armRequested);
-  loopVehicleIntegration();
+  reportTransport(!setupPending && WiFi.status() == WL_CONNECTED && mqtt.connected());
   if (portalRunning) portal.handleClient();
   while (Serial.available()) {
     char c = Serial.read();
@@ -294,10 +376,6 @@ void loop() {
     else if (serialLine.length() < 32) serialLine += c;
   }
   const uint32_t now = millis();
-  if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
-    if (ledOn) Serial.println("CONTROL_RESET connection_lost");
-    vehicle.reset(); setLed(false);
-  }
   if (WiFi.status() != WL_CONNECTED) {
     if (!disconnectedSince) disconnectedSince = now;
     if (!ssid.isEmpty() && now - lastWifiAttempt > 15000) beginWifi();
@@ -321,9 +399,13 @@ void loop() {
     lastMqttAttempt = now;
     const char *will = "{\"v\":1,\"online\":false,\"simulated\":false,\"armed\":null,\"capabilities\":[\"diagnostics\"]}";
     if (mqtt.connect(clientId.c_str(), mqttUser.isEmpty() ? nullptr : mqttUser.c_str(), mqttPassword.isEmpty() ? nullptr : mqttPassword.c_str(), (topicPrefix + "/status").c_str(), 0, false, will)) {
+      if (!brokerTls && network.setNoDelay(true) != 0) Serial.println("MQTT_TCP_NODELAY_FAILED");
       mqtt.subscribe((topicPrefix + "/diagnostics/ping").c_str()); mqtt.subscribe((topicPrefix + "/command").c_str());
       mqtt.subscribe((topicPrefix + "/control").c_str());
-      Serial.printf("MQTT_CONNECTED tls=%s\n", brokerTls ? "verified" : "local"); heartbeat();
+      reportTransport(!setupPending && WiFi.status() == WL_CONNECTED && mqtt.connected());
+      Serial.printf("MQTT_CONNECTED tls=%s wifi_sleep=%s\n", brokerTls ? "verified" : "local",
+                    WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on");
+      heartbeat();
       if (portalRunning && !setupPending) { portal.stop(); WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); portalRunning = false; }
     } else {
       Serial.printf("MQTT_CONNECT_FAILED state=%d\n", mqtt.state());
@@ -334,6 +416,7 @@ void loop() {
     }
   }
   mqtt.loop();
+  reportTransport(!setupPending && WiFi.status() == WL_CONNECTED && mqtt.connected());
   if (mqtt.connected() && now - lastHeartbeat >= STATUS_INTERVAL_MS) {
     lastHeartbeat = now; heartbeat();
   }

@@ -1,6 +1,6 @@
 import './style.css';
 import { MqttSession } from './session.js';
-import { isBridge, supportsArm, controlState, commandConfirmed, canDrive, canRequestDisarm, envelope, isFresh, isStatus, normalizeAxes, TOPIC_SUFFIXES, CONTROL_INTERVAL_MS } from './protocol.js';
+import { DeviceClock, isBridge, supportsArm, controlState, commandConfirmed, canDrive, canRequestDisarm, envelope, isFresh, isStatus, normalizeAxes, TOPIC_SUFFIXES, CONTROL_INTERVAL_MS } from './protocol.js';
 
 const icons = {
   rover: '<rect x="5" y="7" width="14" height="10" rx="3"/><path d="M9 7V4h6v3M3 9v6m18-6v6M8 17v3m8-3v3"/>',
@@ -74,7 +74,8 @@ document.querySelector('#app').innerHTML = `
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const now = () => performance.now();
-const state = { connected: false, device: null, lastStatus: null, lastTelemetry: null, telemetry: null, clockOffsetMs: null, operatorEnabled: false, pending: null };
+const commandClock = new DeviceClock();
+const state = { connected: false, device: null, lastStatus: null, lastTelemetry: null, telemetry: null, operatorEnabled: false, pending: null };
 let seq = 0, activePage = 'control', dragging = false, axes = { throttle: 0, steering: 0 }, commandActive = false;
 let sessionId = crypto.randomUUID(), pingRequest = null, connectionLabel = 'Desconectado', previousFresh = false, toastTimer;
 state.sessionId = sessionId;
@@ -112,10 +113,7 @@ $('.brand').addEventListener('click', e => { e.preventDefault(); selectPage('con
 
 const transport = new MqttSession(onTransport);
 function publish(type, suffix = 'command', extra = {}) {
-  // A ESP informa seu relógio em /status. Ajustar o timestamp mantém o TTL curto
-  // mesmo quando o NTP da placa difere alguns segundos do navegador.
-  const sentAt = Date.now() + (state.clockOffsetMs ?? 0);
-  const payload = envelope(type, sessionId, ++seq, extra, Math.round(sentAt));
+  const payload = envelope(type, sessionId, ++seq, extra, commandClock.sentAt(now()));
   transport.publish(suffix, payload);
   return payload;
 }
@@ -133,7 +131,8 @@ function lockControls(reason) {
   if (reason) $('#command-result').textContent = reason;
 }
 function resetDevice() {
-  state.device = null; state.lastStatus = null; state.lastTelemetry = null; state.telemetry = null; state.clockOffsetMs = null;
+  state.device = null; state.lastStatus = null; state.lastTelemetry = null; state.telemetry = null;
+  commandClock.reset();
   pingRequest = null; previousFresh = false; samples.length = 0;
   $('#rtt').textContent = '—'; $('#ping-status').textContent = 'Não testado'; $('#ping-result').textContent = 'Nenhum teste realizado nesta conexão.';
   $('#telemetry-json').textContent = 'Aguardando dados. Campos ausentes permanecem vazios.';
@@ -146,8 +145,7 @@ function onTransport(event) {
     if (suffix === 'status') {
       if (!isStatus(value)) { log('Status inválido: confira o contrato do protocolo.', 'warning'); return; }
       state.device = value; state.lastStatus = now();
-      state.clockOffsetMs = Number.isSafeInteger(value.clock_unix_ms) && value.clock_unix_ms >= 1704067200000
-        ? value.clock_unix_ms - Date.now() : null;
+      commandClock.observe(value.clock_unix_ms, state.lastStatus);
       if (!canDrive(state, now())) release();
       if (commandConfirmed(value, state.pending)) {
         const result = isBridge(value) ? `Pedido de ${value.arm_requested ? 'armar' : 'desarmar'} recebido pela ESP32. O estado da PX4 é mostrado separadamente.` : `${value.armed ? 'Armado' : 'Desarmado'} confirmado pelo dispositivo.`;

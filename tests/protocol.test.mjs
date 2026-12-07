@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isStatus, isBridge, supportsArm, controlState, commandConfirmed, canDrive, canRequestDisarm, isFresh, normalizeAxes, parsePayload, validateConfig, DEVICE_TIMEOUT, CONTROL_INTERVAL_MS, envelope } from '../src/protocol.js';
+import { DeviceClock, isStatus, isBridge, supportsArm, controlState, commandConfirmed, canDrive, canRequestDisarm, isFresh, normalizeAxes, parsePayload, validateConfig, DEVICE_TIMEOUT, CONTROL_INTERVAL_MS, envelope } from '../src/protocol.js';
 
 test('controle exige conexão, heartbeat atual, confirmação de armado e habilitação do operador',()=>{
   const state={connected:true,lastStatus:1000,operatorEnabled:true,pending:null,device:{online:true,armed:true,capabilities:['manual_control']}};
@@ -36,6 +36,38 @@ test('envelope identifica sessão e sequência e possui prazo de validade',()=>{
   const payload=envelope('manual_control','session',42,{throttle:.3});
   assert.equal(payload.id,'session:42');assert.equal(payload.ttl_ms,400);assert.equal(payload.v,1);
   assert.equal(envelope('arm','session',43,{},1795313180000).sent_at,1795313180000);
+});
+
+test('um status atrasado não faz o joystick parecer vencido na ESP32', () => {
+  const clock = new DeviceClock();
+  const epoch = 1796671738000;
+  clock.observe(epoch, 20); // 20 ms da ESP ao navegador.
+  const first = clock.sentAt(500, epoch + 500);
+  clock.observe(epoch + 500, 730); // O status seguinte levou 230 ms.
+  const second = clock.sentAt(800, epoch - 200); // O relógio local também foi ajustado.
+  assert.equal(second - first, 300);
+  const command = envelope('manual_control', 'session', 1, { throttle: .3 }, second);
+  const receivedAtEsp = epoch + 1000;
+  assert.equal(receivedAtEsp - command.sent_at, 220);
+  assert.equal(command.ttl_ms, 400);
+  assert.ok(receivedAtEsp - command.sent_at < command.ttl_ms);
+});
+
+test('relógio do dispositivo descarta amostras antigas, mantém a ordem e reinicia na troca de sessão', () => {
+  const clock = new DeviceClock();
+  const epoch = 1796671738000;
+  assert.equal(clock.sentAt(0, epoch), epoch);
+  clock.observe(epoch, 20);
+  clock.observe(epoch + 9500, 9730);
+  const before = clock.sentAt(10_190);
+  clock.observe(epoch + 10_000, 10_230);
+  assert.equal(clock.sentAt(10_240), before);
+  assert.equal(clock.sentAt(10_450), epoch + 10_220);
+  clock.reset();
+  assert.equal(clock.sentAt(10_460, epoch + 123), epoch + 123);
+  clock.observe(epoch + 10_000, 10_465);
+  clock.observe(undefined, 10_466);
+  assert.equal(clock.sentAt(10_467, epoch + 456), epoch + 456);
 });
 
 
