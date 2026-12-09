@@ -1,6 +1,6 @@
 # Rover Lab — firmware ESP32 ↔ PX4
 
-Esta pasta contém o firmware da ponte 0.9. Guarde uma cópia
+Esta pasta contém o firmware da ponte 1.0. Guarde uma cópia
 de alterações locais, se houver, e substitua apenas essa pasta na raiz de
 `chico_boys`. O site, o broker, os tópicos e o JSON MQTT v1 continuam iguais.
 Uma gravação normal preserva os dados do portal que estão na ESP32.
@@ -125,17 +125,20 @@ PWM com aumentos graduais e confira o retorno ao neutro.
    via MAVLink (veja `COM_RC_IN_MODE` na sua versão) e está em um modo
    que use essa entrada. Evite um segundo joystick MAVLink disputando
    a entrada durante o teste e confira a ação de perda de controle da FCU.
-2. No monitor, confirme `ROVERLAB_BRIDGE_READY firmware=0.9`,
+2. No monitor, confirme `ROVERLAB_BRIDGE_READY firmware=1.0`,
    `PX4_LINK_UP` e `MQTT_CONNECTED`. Se o site ainda acusar controle
    indisponível, confira o perfil em `PX4_UART` e digite `TIME` na serial
    para ver se o relógio está pronto (`ready=1`). Se aparecer
    `link=no_heartbeat`, volte ao passo 1 da seção de conexão.
-3. No site, habilite a sessão e clique **Armar**. No serial, procure
-   `PX4_COMMAND_TX`, `PX4_ACK` e
-   `PX4_COMMAND_RESULT ... result=confirmed_by_heartbeat`.
-   A ponte envia o pedido normal `MAV_CMD_COMPONENT_ARM_DISARM`, sem
-   forçar a ação. O `esp_received` do MQTT só confirma recebimento na
-   ESP32. Recusas e avisos de pré-armamento devem ser verificados no QGC.
+3. No site, habilite a sessão e clique **Armar**. A ESP envia neutro e
+   solicita Stabilized. No serial, procure `PX4_MODE_TX`, `PX4_MODE_ACK`
+   e `PX4_MODE_CONFIRMED`. Após o ACK aceito e um novo heartbeat em
+   Stabilized, a ponte envia o pedido normal `MAV_CMD_COMPONENT_ARM_DISARM`,
+   sem forçar a ação. Confirme `PX4_COMMAND_TX`, `PX4_ACK` e
+   `PX4_COMMAND_RESULT ... result=confirmed_by_heartbeat`. `stabilized_rejected`
+   e `stabilized_timeout` encerram a tentativa antes do armamento. O
+   `esp_received` do MQTT confirma recebimento na ESP32. Verifique recusas
+   e avisos de pré-armamento no QGC.
 4. Depois do ACK aceito e do heartbeat confirmando que armou, mova o
    joystick da mesma sessão. No console MAVLink do QGC, use
    `listener manual_control_setpoint` para observar os campos disponíveis

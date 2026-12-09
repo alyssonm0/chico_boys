@@ -7,6 +7,7 @@
 
 namespace {
 constexpr uint8_t kComponent = MAV_COMP_ID_ONBOARD_COMPUTER;
+constexpr uint8_t kStabilizedMode = 7;  // PX4_CUSTOM_MAIN_MODE_STABILIZED
 constexpr float kDeg = 180.f / 3.14159265358979323846f;
 constexpr unsigned kRxBudget = 4096;
 const char* const kLocalRequest = "local";
@@ -38,9 +39,10 @@ constexpr unsigned kStreamCount = sizeof(kStreams) / sizeof(kStreams[0]);
 
 struct Transaction {
   bool active = false, arm = false, sent = false, ackAccepted = false;
+  bool modeSent = false, modeAckAccepted = false;
   std::string id;
   uint32_t started = 0, requestTime = 0, lifetime = 0, sentAt = 0;
-  uint32_t heartbeatAtSend = 0, neutralSince = 0;
+  uint32_t heartbeatAtSend = 0, heartbeatAtModeSend = 0, neutralSince = 0;
 };
 Transaction txn;
 
@@ -183,7 +185,15 @@ void handleAck(const mavlink_message_t& msg) {
       Serial.printf("PX4_STREAM_ACK result=%u (perfis padrao podem continuar ativos)\n", unsigned(ack.result));
     return;
   }
-  if (!txn.active || !txn.sent || ack.command != MAV_CMD_COMPONENT_ARM_DISARM) return;
+  if (!txn.active) return;
+  if (ack.command == MAV_CMD_DO_SET_MODE && txn.arm && txn.modeSent && !txn.sent) {
+    Serial.printf("PX4_MODE_ACK id=%s result=%u detail=%ld\n",
+                  txn.id.c_str(), unsigned(ack.result), static_cast<long>(ack.result_param2));
+    if (ack.result == MAV_RESULT_ACCEPTED) txn.modeAckAccepted = true;
+    else if (ack.result != MAV_RESULT_IN_PROGRESS) finishTransaction("stabilized_rejected", false);
+    return;
+  }
+  if (!txn.sent || ack.command != MAV_CMD_COMPONENT_ARM_DISARM) return;
   Serial.printf("PX4_ACK id=%s command=%u result=%u detail=%ld\n", txn.id.c_str(),
                 unsigned(ack.command), unsigned(ack.result), static_cast<long>(ack.result_param2));
   if (ack.result == MAV_RESULT_ACCEPTED) txn.ackAccepted = true;
@@ -389,20 +399,34 @@ void serviceCommand(uint32_t now) {
     }
     return;
   }
+  const bool stabilized = txn.modeAckAccepted && heartbeatSeq != txn.heartbeatAtModeSend &&
+      mainMode == kStabilizedMode;
   if ((txn.lifetime && elapsed(now, txn.requestTime) >= txn.lifetime) ||
       elapsed(now, txn.started) >= px4config::COMMAND_RESULT_MS) {
-    finishTransaction("expired_before_tx", false);
+    finishTransaction(txn.modeSent && !stabilized ? "stabilized_timeout" : "expired_before_tx", false);
     return;
   }
   if (txn.arm && vehicle.telemetry.px4.armed) {
     finishTransaction("arm_cancelled_before_tx", false);
     return;
   }
-  if (txn.arm && (!controlSent || elapsed(now, txn.neutralSince) < px4config::PREARM_NEUTRAL_MS)) return;
+  if (txn.arm) {
+    if (!controlSent) return;
+    if (!txn.modeSent) {
+      if (sendCommand(MAV_CMD_DO_SET_MODE, MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, kStabilizedMode)) {
+        txn.modeSent = true;
+        txn.heartbeatAtModeSend = heartbeatSeq;
+        Serial.printf("PX4_MODE_TX id=%s mode=stabilized target=%u\n", txn.id.c_str(), unsigned(target));
+      }
+      return;
+    }
+    if (!stabilized || elapsed(now, txn.neutralSince) < px4config::PREARM_NEUTRAL_MS) return;
+  }
   if (sendCommand(MAV_CMD_COMPONENT_ARM_DISARM, txn.arm ? 1.f : 0.f, 0.f)) {
     txn.sent = true;
     txn.sentAt = now;
     txn.heartbeatAtSend = heartbeatSeq;
+    if (txn.arm) Serial.printf("PX4_MODE_CONFIRMED id=%s mode=stabilized\n", txn.id.c_str());
     Serial.printf("PX4_COMMAND_TX id=%s action=%s target=%u\n",
         txn.id.c_str(), txn.arm ? "arm" : "disarm", unsigned(target));
   }

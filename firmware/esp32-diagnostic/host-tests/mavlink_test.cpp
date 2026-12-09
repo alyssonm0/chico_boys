@@ -29,15 +29,21 @@ void heartbeat(bool armed = false, uint8_t type = MAV_TYPE_GROUND_ROVER,
   inject(m);
 }
 
-void ack(uint8_t result, uint8_t destination = px4config::SOURCE_SYSTEM) {
+void ack(uint8_t result, uint8_t destination = px4config::SOURCE_SYSTEM,
+         uint16_t command = MAV_CMD_COMPONENT_ARM_DISARM) {
   mavlink_message_t m{};
-  mavlink_msg_command_ack_pack(7, 1, &m, MAV_CMD_COMPONENT_ARM_DISARM, result,
+  mavlink_msg_command_ack_pack(7, 1, &m, command, result,
       0, 0, destination, MAV_COMP_ID_ONBOARD_COMPUTER);
   inject(m);
 }
 
+void modeAck(uint8_t result, uint8_t destination = px4config::SOURCE_SYSTEM) {
+  ack(result, destination, MAV_CMD_DO_SET_MODE);
+}
+
 struct Sent {
   std::vector<mavlink_command_long_t> arm;
+  std::vector<mavlink_command_long_t> mode;
   std::vector<mavlink_manual_control_t> joystick;
   unsigned interval = 0;
 };
@@ -57,6 +63,7 @@ Sent tick(uint32_t time, bool network = true) {
       mavlink_msg_command_long_decode(&frame, &c);
       assert(c.target_system == 7 && c.target_component == 1);
       if (c.command == MAV_CMD_COMPONENT_ARM_DISARM) sent.arm.push_back(c);
+      if (c.command == MAV_CMD_DO_SET_MODE) sent.mode.push_back(c);
       if (c.command == MAV_CMD_SET_MESSAGE_INTERVAL) ++sent.interval;
     } else if (frame.msgid == MAVLINK_MSG_ID_MANUAL_CONTROL) {
       mavlink_manual_control_t control{};
@@ -89,8 +96,15 @@ void checkAxes(const Sent& sent, int throttle, int turn) {
 }
 
 void checkArm(const Sent& sent, bool arm) {
+  assert(sent.mode.empty());
   assert(sent.arm.size() == 1 && sent.arm[0].param1 == (arm ? 1.f : 0.f));
   assert(sent.arm[0].param2 == 0.f && sent.arm[0].confirmation == 0); // Sem força.
+}
+
+void checkModeRequest(const Sent& sent) {
+  assert(sent.arm.empty() && sent.mode.size() == 1);
+  const auto& mode = sent.mode.front();
+  assert(mode.param1 == MAV_MODE_FLAG_CUSTOM_MODE_ENABLED && mode.param2 == 7.f && mode.param3 == 0.f);
 }
 
 int main(int argc, char** argv) {
@@ -98,6 +112,11 @@ int main(int argc, char** argv) {
   const auto type = static_cast<uint8_t>(std::atoi(argv[1]));
   const auto mode = static_cast<uint8_t>(std::atoi(argv[2]));
   const auto hb = [=](bool armed) { heartbeat(armed, type, mode); };
+  const auto confirmStabilized = [=](uint32_t now) {
+    modeAck(MAV_RESULT_ACCEPTED);
+    heartbeat(false, type, 7);
+    checkArm(tick(now), true);
+  };
   const bool bidirectional = px4config::CENTERED_THROTTLE || px4config::AUX_DRIVE;
   const int axisMax = px4config::AUX_DRIVE ? 1000 : 300;
   setupVehicleIntegration();
@@ -158,10 +177,19 @@ int main(int argc, char** argv) {
   sent = tick(650);
   checkAxes(sent, 0, 0);
   assert(sent.arm.empty() && !vehicleControlReady());
+  checkModeRequest(tick(651));
+  modeAck(MAV_RESULT_ACCEPTED, 99);
+  heartbeat(false, type, 7);
+  assert(tick(700).arm.empty());  // Heartbeat em Stabilized sem ACK para esta ESP.
+  modeAck(MAV_RESULT_ACCEPTED);
+  heartbeat(false, type, 3);
+  assert(tick(750).arm.empty());  // ACK correto, mas a PX4 informou Position.
+  heartbeat(false, type, 7);
+  assert(tick(800).arm.empty());  // Aguarda o tempo de pré-armamento em neutro.
   checkArm(tick(900), true);
 
   ack(MAV_RESULT_ACCEPTED, 99); // ACK para outra ESP/GCS.
-  hb(true);
+  heartbeat(true, type, 7);
   tick(950);
   assert(!vehicleControlReady());
   ack(MAV_RESULT_ACCEPTED);
@@ -203,7 +231,8 @@ int main(int argc, char** argv) {
   // ACK negativo revoga a sessão.
   request(true, 9, 1950);
   tick(1950);
-  checkArm(tick(2200), true);
+  checkModeRequest(tick(2200));
+  confirmStabilized(2201);
   ack(MAV_RESULT_DENIED);
   tick(2250);
   assert(!vehicle.commands.armRequested && !vehicleControlReady());
@@ -211,7 +240,8 @@ int main(int argc, char** argv) {
   // Cair a rede após envio mas antes da confirmação não libera o joystick.
   request(true, 10, 2300);
   tick(2300);
-  checkArm(tick(2550), true);
+  checkModeRequest(tick(2550));
+  confirmStabilized(2551);
   ack(MAV_RESULT_ACCEPTED);
   hb(true);
   sent = tick(2600, false);
@@ -223,13 +253,14 @@ int main(int argc, char** argv) {
   tick(2650);
   request(true, 11, 2700);
   tick(2700);
-  checkArm(tick(2950), true);
+  checkModeRequest(tick(2950));
+  confirmStabilized(2951);
   hb(true);
   tick(3000);
   assert(!vehicleControlReady());
   hb(true);
   tick(4500);
-  sent = tick(5950);
+  sent = tick(5951);
   assert(sent.arm.empty() && sent.joystick.empty() && !vehicle.commands.armRequested);
 
   // Link perdido bloqueia joystick e não troca o alvo pelo heartbeat de outro sistema.
@@ -237,7 +268,8 @@ int main(int argc, char** argv) {
   tick(6000);
   request(true, 12, 6100);
   tick(6100);
-  checkArm(tick(6350), true);
+  checkModeRequest(tick(6350));
+  confirmStabilized(6351);
   ack(MAV_RESULT_ACCEPTED);
   hb(true);
   tick(6400);
@@ -256,7 +288,8 @@ int main(int argc, char** argv) {
   tick(9500);
   request(true, 13, 9500);
   tick(9500);
-  checkArm(tick(9750), true);
+  checkModeRequest(tick(9750));
+  confirmStabilized(9751);
   ack(MAV_RESULT_ACCEPTED);
   hb(true);
   tick(9800);
@@ -280,7 +313,8 @@ int main(int argc, char** argv) {
   tick(10600);
   request(true, 14, 10600);
   tick(10600);
-  checkArm(tick(10850), true);
+  checkModeRequest(tick(10850));
+  confirmStabilized(10851);
   ack(MAV_RESULT_ACCEPTED);
   hb(true);
   tick(10900);
@@ -296,7 +330,40 @@ int main(int argc, char** argv) {
   assert(!vehicle.receiveControl(.1f, 0.f, "op", 16, "fresh", 13001));
   checkAxes(tick(13001), 100, 0);
 
+  // A recusa de modo encerra a tentativa antes de enviar o armamento.
+  hb(false);
+  tick(13100);
+  request(true, 17, 13100);
+  tick(13100);
+  checkModeRequest(tick(13350));
+  modeAck(MAV_RESULT_TEMPORARILY_REJECTED);
+  assert(tick(13360).arm.empty() && !vehicle.commands.armRequested);
+
+  // Mesmo já em Stabilized, a confirmação depende de heartbeat posterior ao pedido.
+  heartbeat(false, type, 7);
+  tick(13400);
+  request(true, 18, 13400, 1000);
+  tick(13400);
+  checkModeRequest(tick(13650));
+  modeAck(MAV_RESULT_ACCEPTED);
+  assert(tick(13660).arm.empty() && vehicle.commands.armRequested);
+  assert(tick(14400).arm.empty() && !vehicle.commands.armRequested);
+  heartbeat(false, type, 7);
+  assert(tick(14410).arm.empty());
+
+  // Desarmar durante a troca de modo cancela o armamento pendente.
+  request(true, 19, 14500);
+  tick(14500);
+  checkModeRequest(tick(14750));
+  modeAck(MAV_RESULT_ACCEPTED);
+  heartbeat(false, type, 7);
+  request(false, 20, 14760);
+  checkArm(tick(14760), false);
+  ack(MAV_RESULT_ACCEPTED);
+  heartbeat(false, type, 7);
+  assert(tick(14800).arm.empty() && !vehicleControlReady());
+
   std::cout << "OK: tipo " << unsigned(type) << ", modo " << unsigned(mode)
             << ", perfil " << (px4config::AUX_DRIVE ? "AUX" : (bidirectional ? "centrado" : "minimo"))
-            << ", repouso, joystick, ARM/ACK, desarme e pausa/perda de link\n";
+            << ", Stabilized antes de armar, repouso, joystick, desarme e pausa/perda de link\n";
 }

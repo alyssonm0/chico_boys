@@ -71,7 +71,7 @@ Para respeitar o limite de **10 publicações/s por cliente** do [EMQX Serverles
 
 Armar e desarmar recebem ACK de validação da ESP e confirmação no status. **ACK `esp_received` não confirma ação da PX4.** Sem status recente, o site bloqueia armar e movimentar, mas ainda permite **solicitar desarme enquanto o broker estiver conectado**; sem ACK/status, o resultado continua desconhecido. Quando o broker desconecta, o site não pode entregar o desarme. O botão Parar solicita neutro, mas não é uma parada de emergência independente.
 
-O pacote do joystick tem validade máxima de **400 ms** para ser aceito. Na ponte 0.9, os eixos do comando aceito valem por até **2 s após a recepção** e são substituídos pelo próximo comando válido. O watchdog da ESP zera os eixos ao vencer esse prazo, ao desarmar ou quando a conexão da ESP cai. O movimento depende de heartbeat recente da PX4, estado armado e autorização da sessão. Antes de acionar motores, teste o failsafe na PX4 e um meio físico de parada/desarme independente da internet e do site.
+O pacote do joystick tem validade máxima de **400 ms** para ser aceito. Desde a ponte 0.9, os eixos do comando aceito valem por até **2 s após a recepção** e são substituídos pelo próximo comando válido. O watchdog da ESP zera os eixos ao vencer esse prazo, ao desarmar ou quando a conexão da ESP cai. O movimento depende de heartbeat recente da PX4, estado armado e autorização da sessão. Antes de acionar motores, teste o failsafe na PX4 e um meio físico de parada/desarme independente da internet e do site.
 
 ## Integração MAVLink/PX4
 

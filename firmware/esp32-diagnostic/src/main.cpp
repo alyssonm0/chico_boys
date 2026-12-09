@@ -158,7 +158,7 @@ bool px4Fresh() {
 void heartbeat() {
   JsonDocument doc;
   doc["v"] = 1; doc["online"] = true; doc["simulated"] = false;
-  doc["firmware"] = "roverlab-bridge-0.9";
+  doc["firmware"] = "roverlab-bridge-1.0";
   doc["mqtt_tls"] = brokerTls; doc["control_mode"] = "bridge";
   {
     BridgeLock lock;
@@ -343,7 +343,7 @@ void startPortal() {
 void setup() {
   pinMode(LED_PIN, OUTPUT); setLed(false);
   Serial.begin(115200); delay(200);
-  Serial.println("\nROVERLAB_BRIDGE_READY firmware=0.9");
+  Serial.println("\nROVERLAB_BRIDGE_READY firmware=1.0");
   bridgeMutex = xSemaphoreCreateMutex();
   if (!bridgeMutex) {
     Serial.println("PX4_TASK_FAILED reason=no_mutex");
