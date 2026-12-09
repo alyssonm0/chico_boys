@@ -6,7 +6,8 @@
 // CONTRATO COM A INTEGRAÇÃO MAVLINK — leia também docs/ESP32_INTEGRATION.md.
 // A tarefa de UART e o loop de rede acessam estas estruturas sob o mesmo mutex.
 namespace rover {
-constexpr uint32_t CONTROL_TIMEOUT_MS = 400;
+constexpr uint32_t CONTROL_PACKET_TTL_MS = 400;
+constexpr uint32_t CONTROL_HOLD_MS = 2000;
 constexpr uint32_t TRANSPORT_STALL_MS = 750;
 constexpr uint32_t TELEMETRY_TIMEOUT_MS = 3000;
 inline bool recent(uint32_t now, uint32_t updated, bool valid) {
@@ -35,9 +36,13 @@ struct Commands {
   uint32_t armRequestReceivedMs = 0, armRequestLifetimeMs = 0;
   float throttle = 0, steering = 0;
   bool controlValid = false;
-  uint32_t lastControlReceivedMs = 0, controlLifetimeMs = CONTROL_TIMEOUT_MS;
+  uint32_t lastControlReceivedMs = 0;
   std::string lastControlId;
   std::string sessionId; // sessão que armou e pode transmitir joystick.
+
+  bool controlFresh(uint32_t now) const {
+    return controlValid && uint32_t(now - lastControlReceivedMs) < CONTROL_HOLD_MS;
+  }
 };
 struct TimedSample { bool valid = false; uint32_t updatedMs = 0; };
 struct Imu : TimedSample {
@@ -85,7 +90,7 @@ class VehicleBridge {
   }
   const char* receiveControl(float throttle, float steering,
       const std::string& session, uint32_t seq, const std::string& id,
-      uint32_t now, uint32_t lifetime) {
+      uint32_t receivedAt) {
     if (!std::isfinite(throttle) || !std::isfinite(steering) ||
         std::abs(throttle) > 1 || std::abs(steering) > 1)
       return "Eixos devem estar entre -1 e 1.";
@@ -93,8 +98,7 @@ class VehicleBridge {
       return "Joystick exige armar nesta sessao.";
     if (!ordered(session, seq)) return "Sequencia repetida ou fora de ordem.";
     commands.throttle = throttle; commands.steering = steering;
-    commands.lastControlReceivedMs = now;
-    commands.controlLifetimeMs = lifetime < CONTROL_TIMEOUT_MS ? lifetime : CONTROL_TIMEOUT_MS;
+    commands.lastControlReceivedMs = receivedAt;
     commands.lastControlId = id;
     commands.controlValid = true;
     return nullptr;
@@ -102,7 +106,7 @@ class VehicleBridge {
   // Chamado em TODO loop, mesmo quando MQTT/Wi-Fi caem.
   void tick(uint32_t now, bool connected) {
     if (!connected) { reset(); return; }
-    if (commands.controlValid && uint32_t(now - commands.lastControlReceivedMs) >= commands.controlLifetimeMs)
+    if (commands.controlValid && !commands.controlFresh(now))
       neutral();
   }
   void stopControl() { if (commands.controlValid) neutral(); }

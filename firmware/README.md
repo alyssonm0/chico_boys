@@ -1,6 +1,6 @@
 # Rover Lab — firmware ESP32 ↔ PX4
 
-Este ZIP contém a pasta `firmware/` completa (ponte 0.8). Guarde uma cópia
+Esta pasta contém o firmware da ponte 0.9. Guarde uma cópia
 de alterações locais, se houver, e substitua apenas essa pasta na raiz de
 `chico_boys`. O site, o broker, os tópicos e o JSON MQTT v1 continuam iguais.
 Uma gravação normal preserva os dados do portal que estão na ESP32.
@@ -125,7 +125,7 @@ PWM com aumentos graduais e confira o retorno ao neutro.
    via MAVLink (veja `COM_RC_IN_MODE` na sua versão) e está em um modo
    que use essa entrada. Evite um segundo joystick MAVLink disputando
    a entrada durante o teste e confira a ação de perda de controle da FCU.
-2. No monitor, confirme `ROVERLAB_BRIDGE_READY firmware=0.8`,
+2. No monitor, confirme `ROVERLAB_BRIDGE_READY firmware=0.9`,
    `PX4_LINK_UP` e `MQTT_CONNECTED`. Se o site ainda acusar controle
    indisponível, confira o perfil em `PX4_UART` e digite `TIME` na serial
    para ver se o relógio está pronto (`ready=1`). Se aparecer
@@ -143,13 +143,15 @@ PWM com aumentos graduais e confira o retorno ao neutro.
    Clique **Desarmar** ao final e confirme a mudança de estado no painel
    ou no QGC.
 
-Soltar o joystick manda a posição de repouso. Se os pacotes pararem durante
-um movimento, ele expira em até 400 ms; a ESP suspende os setpoints até
-receber um novo comando válido. Na tração bidirecional ela tenta enviar
-um único quadro em neutro antes de suspender. Perder MQTT ou heartbeat
-revoga a sessão e a ponte não envia desarme automático nem rearma na
-reconexão. Na 0.8, a UART roda em tarefa própria: uma espera breve de rede
-não interrompe os frames em repouso. Se a tarefa de rede ficar sem progredir
+O MQTT descarta comandos do joystick que chegam após o TTL de até 400 ms.
+A ESP mantém os eixos de um comando aceito por até 2 s após o recebimento.
+O próximo comando válido, inclusive o repouso ao soltar, substitui os eixos.
+Se o repouso se perder, o último movimento pode durar até o fim dos 2 s.
+Ao expirar um movimento, a ESP suspende os setpoints até receber outro comando
+válido. Na tração bidirecional ela tenta enviar um quadro em neutro antes de
+suspender. Perder MQTT ou heartbeat revoga a sessão e a ponte não envia
+desarme automático nem rearma na reconexão. A UART roda em tarefa própria.
+Se a tarefa de rede ficar sem progredir
 por 750 ms, a ESP também revoga a sessão. A reação física depende do
 failsafe no PX4. Com o broker ainda
 conectado e o joystick já em repouso, o site atual não permite à ESP

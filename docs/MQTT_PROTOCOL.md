@@ -1,4 +1,4 @@
-# Contrato MQTT v1 — firmware 0.4
+# Contrato MQTT v1
 
 JSON UTF-8, `v: 1`, MQTT 3.1.1, QoS 0, `retain: false`, sessão limpa, sem fila offline. Prefixo real: `roverlab/esp32-01`; simulador: `roverlab/simulador`.
 
@@ -36,7 +36,7 @@ Esse ACK confirma validação e armazenamento na ESP. **Não confirma execução
 
 Validações em ambos os transportes (local e TLS): relógio sincronizado, TTL positivo até 2000 ms para arm/disarm ou 400 ms para controle, timestamp não vencido e no máximo 1 s no futuro, sequência crescente, sessão e eixos válidos. O firmware publica `clock_unix_ms` no status para o site corrigir a diferença entre o relógio do navegador e o da ESP sem ampliar o TTL. A ESP mantém sequência das últimas 8 sessões em RAM; reinício limpa esse histórico. O MQTT deve usar ACLs e nunca reter comandos: PubSubClient não expõe o bit retain ao callback, então a validade temporal também limita mensagens retidas, mas não substitui a política do broker.
 
-A sessão que arma é a dona do joystick. Outra sessão é rejeitada enquanto houver pedido ativo de armar. Desarmar é permitido a qualquer cliente autorizado e zera os eixos. Cada comando precisa de uma sequência nova. O watchdog usa `millis()` e desconta o trânsito do TTL, produzindo neutro no máximo em 400 ms após o envio (sujeito à precisão dos relógios e ao loop). Configure também failsafe na PX4; o adaptador MAVLink deve consumir esse neutro sem bloquear.
+A sessão que arma é a dona do joystick. Outra sessão é rejeitada enquanto houver pedido ativo de armar. Desarmar é permitido a qualquer cliente autorizado e zera os eixos. Cada comando precisa de uma sequência nova. No firmware 0.9, a ESP mantém o último joystick aceito por até 2 s a partir do recebimento, medidos com `millis()`. O TTL de até 400 ms vale para a aceitação do pacote MQTT. O comando seguinte aceito substitui o anterior, inclusive ao soltar o joystick. Ao expirar um movimento sem substituição, a ESP zera os eixos e suspende o envio, com tentativa de enviar neutro antes da suspensão nos perfis bidirecionais. Configure também o failsafe na PX4.
 
 ## Status
 
@@ -66,4 +66,4 @@ Nenhum receptor MAVLink foi implementado. Campos PX4 ficam ausentes até o coleg
 
 ESP: domínio simples EMQX + TLS porta 8883. Navegador: `wss://DOMINIO:8084/mqtt`. Mesmo prefixo e credenciais autorizadas nos dois lados. CA oficial embutida, validação do certificado e relógio NTP. Credenciais ficam na NVS; senha do site fica somente na sessão. Broker local TCP 1883 e WS 9001 serve desenvolvimento, sem autenticação por padrão.
 
-Ping usa envelope `type: "ping"`; pong devolve `v`, `id`, `simulated`, `uptime_ms`. O site mede RTT e espera até 3 s. Ping não altera comandos nem exige sincronização de relógio. No EMQX Serverless, o limite de 10 publicações/s por cliente exige margem para ACK/pong: joystick a cada 150 ms, status e telemetria a cada 500 ms. O timeout do watchdog de 400 ms permanece inalterado.
+Ping usa envelope `type: "ping"`; pong devolve `v`, `id`, `simulated`, `uptime_ms`. O site mede RTT e espera até 3 s. Ping não altera comandos nem exige sincronização de relógio. No EMQX Serverless, o limite de 10 publicações/s por cliente exige margem para ACK/pong: joystick a cada 150 ms, status e telemetria a cada 500 ms.

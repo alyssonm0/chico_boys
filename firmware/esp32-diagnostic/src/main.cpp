@@ -158,7 +158,7 @@ bool px4Fresh() {
 void heartbeat() {
   JsonDocument doc;
   doc["v"] = 1; doc["online"] = true; doc["simulated"] = false;
-  doc["firmware"] = "roverlab-bridge-0.8";
+  doc["firmware"] = "roverlab-bridge-0.9";
   doc["mqtt_tls"] = brokerTls; doc["control_mode"] = "bridge";
   {
     BridgeLock lock;
@@ -247,7 +247,7 @@ void onMessage(char *topic, byte *payload, unsigned int length) {
   int64_t nowMs = static_cast<int64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
   int64_t sent = incoming["sent_at"].as<int64_t>();
   int64_t ttl = incoming["ttl_ms"].as<int64_t>();
-  const int64_t maxTtl = suffix == "control" ? rover::CONTROL_TIMEOUT_MS : 2000;
+  const int64_t maxTtl = suffix == "control" ? rover::CONTROL_PACKET_TTL_MS : 2000;
   if (!clockReady() || !incoming["sent_at"].is<int64_t>() || !incoming["ttl_ms"].is<int64_t>() ||
       ttl <= 0 || ttl > maxTtl || sent <= 0 || sent > nowMs + 1000 || nowMs - sent >= ttl) {
     Serial.printf("COMMAND_TIME_REJECT now_ms=%lld sent_ms=%lld ttl_ms=%lld clock_ready=%d sent_type=%d ttl_type=%d\n",
@@ -284,8 +284,8 @@ void onMessage(char *topic, byte *payload, unsigned int length) {
       if (!transportActivity.ready(millis()) || !vehicleControlReady())
         error = "Joystick exige sessao de armamento confirmada pelo PX4.";
       else if (uint32_t(millis() - receivedAt) >= lifetime) error = "Comando expirado.";
-      // Desconta todo o tempo de trânsito: o pacote não ganha mais 400 ms.
-      else error = vehicle.receiveControl(throttle, steering, session, seq, id.c_str(), receivedAt, lifetime);
+      // Após validar o prazo do pacote, a ponte mantém o controle a partir da recepção.
+      else error = vehicle.receiveControl(throttle, steering, session, seq, id.c_str(), receivedAt);
     }
     if (error) reject(error);
     // Sem ACK para cada joystick: /status devolve last_control_id e os eixos recebidos.
@@ -343,7 +343,7 @@ void startPortal() {
 void setup() {
   pinMode(LED_PIN, OUTPUT); setLed(false);
   Serial.begin(115200); delay(200);
-  Serial.println("\nROVERLAB_BRIDGE_READY firmware=0.8");
+  Serial.println("\nROVERLAB_BRIDGE_READY firmware=0.9");
   bridgeMutex = xSemaphoreCreateMutex();
   if (!bridgeMutex) {
     Serial.println("PX4_TASK_FAILED reason=no_mutex");

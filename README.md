@@ -71,7 +71,7 @@ Para respeitar o limite de **10 publicações/s por cliente** do [EMQX Serverles
 
 Armar e desarmar recebem ACK de validação da ESP e confirmação no status. **ACK `esp_received` não confirma ação da PX4.** Sem status recente, o site bloqueia armar e movimentar, mas ainda permite **solicitar desarme enquanto o broker estiver conectado**; sem ACK/status, o resultado continua desconhecido. Quando o broker desconecta, o site não pode entregar o desarme. O botão Parar solicita neutro, mas não é uma parada de emergência independente.
 
-O joystick tem validade máxima de **400 ms** e o watchdog da ESP zera os eixos se o comando expirar, ao desarmar ou se a conexão da ESP cair. O movimento só é liberado depois do pedido de armar e, quando a PX4 estiver integrada, dependerá de estado PX4 recente e armado. Antes de acionar motores, implemente e teste também o failsafe na PX4 e um meio físico de parada/desarme independente da internet e do site.
+O pacote do joystick tem validade máxima de **400 ms** para ser aceito. Na ponte 0.9, os eixos do comando aceito valem por até **2 s após a recepção** e são substituídos pelo próximo comando válido. O watchdog da ESP zera os eixos ao vencer esse prazo, ao desarmar ou quando a conexão da ESP cai. O movimento depende de heartbeat recente da PX4, estado armado e autorização da sessão. Antes de acionar motores, teste o failsafe na PX4 e um meio físico de parada/desarme independente da internet e do site.
 
 ## Integração MAVLink/PX4
 
@@ -86,7 +86,7 @@ O colega deve implementar `setupVehicleIntegration()` e `loopVehicleIntegration(
 | `throttle` | Tração normalizada: −1 ré, 0 neutro, +1 frente |
 | `steering` | Direção normalizada: −1 esquerda, 0 centro, +1 direita |
 | `controlValid`, `controlPending` | Indicam se o último joystick ainda vale e se há atualização a consumir |
-| `lastControlReceivedMs`, `controlLifetimeMs`, `lastControlId` | Instante local (`millis()`), validade e ID do último controle aceito |
+| `lastControlReceivedMs`, `lastControlId` | Instante local (`millis()`) e ID do último controle aceito |
 | `sessionId` | Sessão autorizada a enviar o joystick depois de armar |
 
 Consuma as mudanças com `vehicle.takeArmRequest(request)` e `vehicle.takeManualControl(control)` no loop, em vez de copiar os campos para outra fila. `control.valid == false` pede **neutro** à PX4. Se a PX4 exigir setpoints periódicos, reenvie apenas o estado *atual* da ponte; nunca mantenha o último movimento após o watchdog zerá-lo. O mapeamento de `throttle`/`steering` para mensagens MAVLink, escala, modo de operação, UART e pinos dependem da controladora e devem ser definidos/testados pelo colega. GPIO 23 está reservado ao indicador do pedido de armar.

@@ -335,8 +335,7 @@ void serviceManual(uint32_t now) {
   const bool active = armSessionActive(now);
   const bool prearm = txn.active && txn.arm && vehicle.commands.armRequested;
   const auto& cmd = vehicle.commands;
-  const bool valid = active && cmd.controlValid &&
-      elapsed(now, cmd.lastControlReceivedMs) < cmd.controlLifetimeMs;
+  const bool valid = active && cmd.controlFresh(now);
   const bool moving = valid && (cmd.throttle != 0.f || cmd.steering != 0.f);
   if (valid) streamSuspended = false;
   // Uma posição central recebida do site é diferente de perder os pacotes em movimento.

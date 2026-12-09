@@ -167,26 +167,23 @@ int main(int argc, char** argv) {
   ack(MAV_RESULT_ACCEPTED);
   tick(1000);
   assert(vehicleControlReady());
-  assert(vehicle.receiveControl(.15f, -.2f, "other", 3, "foreign", 1010, 400));
-  assert(!vehicle.receiveControl(1.f, -.2f, "op", 3, "move", 1010, 400));
+  assert(vehicle.receiveControl(.15f, -.2f, "other", 3, "foreign", 1010));
+  assert(!vehicle.receiveControl(1.f, -.2f, "op", 3, "move", 1010));
   checkAxes(tick(1050), axisMax, -200);
 
   // Mudar o modo informado não desliga a sessão, nem descarta eixos.
   heartbeat(true, type, 6);
-  assert(!vehicle.receiveControl(-1.f, 1.f, "op", 4, "move", 1100, 400));
+  assert(!vehicle.receiveControl(-1.f, 1.f, "op", 4, "move", 1100));
   checkAxes(tick(1100), -axisMax, axisMax);
   assert(vehicleControlReady());
-  assert(!vehicle.receiveControl(0.f, 0.f, "op", 5, "release", 1101, 400));
+  assert(!vehicle.receiveControl(0.f, 0.f, "op", 5, "release", 1101));
   checkAxes(tick(1101), 0, 0);
   checkAxes(tick(1501), 0, 0);  // Soltar o joystick mantém a entrada no repouso.
 
-  // Rotação isolada, seguida de perda de pacotes sem soltar o joystick.
-  assert(!vehicle.receiveControl(0.f, -1.f, "op", 6, "move", 1510, 100));
+  // Um novo comando substitui a rotação pelo avanço.
+  assert(!vehicle.receiveControl(0.f, -1.f, "op", 6, "move", 1510));
   checkAxes(tick(1551), 0, -axisMax);
-  sent = tick(1610);
-  if (bidirectional) checkAxes(sent, 0, 0); else assert(sent.joystick.empty());
-  assert(sent.arm.empty() && tick(1660).joystick.empty() && vehicleControlReady());
-  assert(!vehicle.receiveControl(.1f, 0.f, "op", 7, "fresh", 1700, 400));
+  assert(!vehicle.receiveControl(.1f, 0.f, "op", 7, "fresh", 1700));
   checkAxes(tick(1710), 100, 0);
 
   // Perda do MQTT apaga a autorização, não envia ARM/DISARM nem reativa ao voltar.
@@ -277,6 +274,27 @@ int main(int argc, char** argv) {
   transport.feed(stalled + 50);
   sent = tick(stalled + 50, transport.ready(stalled + 50));
   assert(sent.arm.empty() && sent.joystick.empty() && !vehicleControlReady());
+
+  // Com MQTT ativo, uma lacuna no joystick mantém o último comando até o prazo local.
+  hb(false);
+  tick(10600);
+  request(true, 14, 10600);
+  tick(10600);
+  checkArm(tick(10850), true);
+  ack(MAV_RESULT_ACCEPTED);
+  hb(true);
+  tick(10900);
+  assert(vehicleControlReady());
+  assert(!vehicle.receiveControl(.2f, -.15f, "op", 15, "move", 10950));
+  checkAxes(tick(10950), 200, -150);
+  checkAxes(tick(11450), 200, -150);
+  assert(vehicle.receiveControl(.2f, -.15f, "op", 15, "move", 12949));
+  checkAxes(tick(12949), 200, -150);
+  sent = tick(12950);
+  if (bidirectional) checkAxes(sent, 0, 0); else assert(sent.joystick.empty());
+  assert(sent.arm.empty() && tick(13000).joystick.empty() && vehicleControlReady());
+  assert(!vehicle.receiveControl(.1f, 0.f, "op", 16, "fresh", 13001));
+  checkAxes(tick(13001), 100, 0);
 
   std::cout << "OK: tipo " << unsigned(type) << ", modo " << unsigned(mode)
             << ", perfil " << (px4config::AUX_DRIVE ? "AUX" : (bidirectional ? "centrado" : "minimo"))

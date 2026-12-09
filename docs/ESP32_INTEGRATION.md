@@ -44,7 +44,7 @@ if (vehicle.takeManualControl(control)) {
 
 É uma caixa com o **último valor**, não uma fila: comandos intermediários podem ser substituídos antes do consumo. Isso evita reproduzir movimento atrasado. Se a PX4 exigir envio periódico, leia o estado atual; não copie um comando e continue transmitindo-o depois do timeout. O mapeamento MAVLink, escala, modo de operação e failsafe da PX4 ficam com o responsável pela integração.
 
-O site envia joystick a cerca de 6,7 Hz (intervalo de 150 ms) durante o acionamento e neutro ao soltar/perder foco/trocar de tela. O firmware zera os eixos ao desarmar, detectar desconexão ou vencer o prazo (até 400 ms, descontado o tempo de trânsito). O hook de integração roda mesmo sem MQTT. Não coloque esperas bloqueantes nesse hook. Falha de UART/ESP também precisa ser tratada pelo failsafe da própria PX4.
+O site envia joystick a cerca de 6,7 Hz (intervalo de 150 ms) durante o acionamento e neutro ao soltar, perder foco ou trocar de tela. A ponte 0.9 usa o TTL de até 400 ms para aceitar o pacote e mantém os eixos aceitos por até 2 s após a recepção. O firmware zera os eixos ao desarmar, detectar desconexão ou vencer esse prazo. O hook de integração roda mesmo sem MQTT. Não coloque esperas bloqueantes nesse hook. Falha de UART/ESP também precisa ser tratada pelo failsafe da própria PX4.
 
 O GPIO 23 acompanha `armRequested`: armar liga, desarmar/desconexão/configuração apagam. Ele é apenas um indicador do pedido. O timeout do joystick zera os eixos, mas não modifica o pedido de armar.
 
